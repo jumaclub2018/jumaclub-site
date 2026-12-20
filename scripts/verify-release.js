@@ -13,22 +13,7 @@ async function checkKiosk() {
   const page = await fetch(origin + '/kiosk.html', { signal: AbortSignal.timeout(15000) });
   const expected = await fs.readFile(path.join(__dirname, '..', 'kiosk.html'));
   const live = Buffer.from(await page.arrayBuffer());
-  if (!page.ok || !expected.equals(live)) {
-    const hash = require('node:crypto').createHash('sha256').update(live).digest('hex');
-    console.error('kiosk_static_digest', page.status, live.length, hash);
-    // Публичный статический HTML без запросов списка детей. Сравнить только
-    // небольшую правку в разметке, не печатать страницу целиком.
-    if (page.ok && page.headers.get('content-type')?.startsWith('text/html')) {
-      const a = expected.toString().split('\n'), b = live.toString().split('\n');
-      const delta = b.map((line, i) => [i+1, line]).filter(([, line]) => !a.includes(line));
-      console.error('kiosk_changed_lines', delta.length);
-      for (const [num, line] of delta.slice(0, 6)) {
-        const safe = line.length < 220 && !/(?:token|secret|password|https?:|@|[a-z0-9_-]{32}|[0-9]{7})/i.test(line);
-        console.error('kiosk_markup', num, safe ? JSON.stringify(line) : '[redacted]');
-      }
-    }
-    throw new Error('kiosk_html_mismatch');
-  }
+  assert.ok(page.ok && expected.equals(live), 'kiosk_html_mismatch');
   // Без параметра зала этот обработчик возвращает только дату и названия залов.
   const info = await fetch(origin + '/api/kiosk/today', { signal: AbortSignal.timeout(15000) });
   const data = await info.json();
@@ -79,16 +64,8 @@ async function checkDatabase() {
 }
 
 (async () => {
-  const results = await Promise.allSettled([
-    process.argv.includes('--check-live-kiosk') ? checkKiosk() : null,
-    checkDatabase(),
-  ]);
-  for (const result of results) {
-    if (result.status === 'rejected') {
-      console.error('release_stage_failed', result.reason.code || result.reason.name);
-      throw result.reason;
-    }
-  }
+  if (process.argv.includes('--check-live-kiosk')) await checkKiosk();
+  await checkDatabase();
 })().catch(err => {
   const reason = ['kiosk_html_mismatch', 'kiosk_api_mismatch', 'missing_database_url'].includes(err.message)
     ? err.message : (err.code || err.name);
