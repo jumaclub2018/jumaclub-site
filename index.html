@@ -24,7 +24,7 @@
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" sizes="32x32" href="/icons/favicon-32.png">
   <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png">
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=lead-20261220">
   <!-- Yandex.Metrika counter -->
   <script type="text/javascript">
     (function(m,e,t,r,i,k,a){m[i]=m[i]||function(){(m[i].a=m[i].a||[]).push(arguments)};m[i].l=1*new Date();for(var j=0;j<document.scripts.length;j++){if(document.scripts[j].src===r){return;}}k=e.createElement(t),a=e.getElementsByTagName(t)[0],k.async=1,k.src=r,a.parentNode.insertBefore(k,a)})(window,document,'script','https://mc.yandex.ru/metrika/tag.js?id=110072848','ym');
@@ -108,16 +108,16 @@
           <strong>Первое занятие — бесплатно.</strong> Приходите познакомиться с тренером и попробовать, без обязательств.
         </div>
 
-        <form class="signup-form hero-form" id="hero-form" novalidate>
+        <form class="signup-form hero-form" id="hero-form" method="post" action="/api/leads" novalidate>
           <div class="hero-form-head">
             <strong>Запишитесь на бесплатное пробное</strong>
-            <span>Перезвоним, подберём ближайший зал, группу и время</span>
+            <span>Перезвоним и подберём группу и время</span>
           </div>
           <div class="form-row">
             <input
               class="form-input ym-disable-keys"
               type="text"
-              name="name"
+              name="name" maxlength="120"
               placeholder="Ваше имя"
               required
               autocomplete="given-name"
@@ -134,6 +134,12 @@
               aria-label="Номер телефона"
             >
           </div>
+          <select class="form-input hall-choice" name="hall" aria-label="Зал для пробного занятия">
+            <option value="help">Помогите выбрать зал</option>
+            <option value="ЖК Весна">Апрелевка · ЖК «Весна»</option>
+            <option value="Селятино">Селятино · Промышленная, 80</option>
+            <option value="Эко Бунино">Эко-Бунино · Коммунарка</option>
+          </select>
           <button type="submit" class="btn btn-primary btn-lg form-submit">Записаться</button>
           <div class="form-message" role="alert" aria-live="polite"></div>
 
@@ -684,7 +690,7 @@
           </div>
         </div>
         <div class="hall-foot">
-          <a href="#signup" class="btn btn-primary hall-signup" data-hall-name="Апрелевка">Записаться в этот зал</a>
+          <a href="#signup" class="btn btn-primary hall-signup" data-hall-name="ЖК Весна">Записаться в этот зал</a>
           <p class="hall-foot-note">Не уверены, какое время подойдёт? Оставьте заявку — подберём удобное.</p>
         </div>
       </div>
@@ -762,7 +768,7 @@
           </div>
         </div>
         <div class="hall-foot">
-          <a href="#signup" class="btn btn-primary hall-signup" data-hall-name="Эко-бунино">Записаться в этот зал</a>
+          <a href="#signup" class="btn btn-primary hall-signup" data-hall-name="Эко Бунино">Записаться в этот зал</a>
           <p class="hall-foot-note">Не уверены, какое время подойдёт? Оставьте заявку — подберём удобное.</p>
         </div>
       </div>
@@ -935,12 +941,12 @@
         Оставьте заявку — перезвоним, подберём ближайший зал, удобную группу и время. Первое занятие ни к чему не обязывает.
       </p>
 
-      <form class="signup-form" id="main-form" novalidate>
+      <form class="signup-form" id="main-form" method="post" action="/api/leads" novalidate>
         <div class="form-row">
           <input
             class="form-input ym-disable-keys"
             type="text"
-            name="name"
+            name="name" maxlength="120"
             placeholder="Ваше имя"
             required
             autocomplete="given-name"
@@ -957,6 +963,12 @@
             aria-label="Телефон"
           >
         </div>
+        <select class="form-input hall-choice" name="hall" aria-label="Зал для пробного занятия">
+          <option value="help">Помогите выбрать зал</option>
+          <option value="ЖК Весна">Апрелевка · ЖК «Весна»</option>
+          <option value="Селятино">Селятино · Промышленная, 80</option>
+          <option value="Эко Бунино">Эко-Бунино · Коммунарка</option>
+        </select>
         <button type="submit" class="btn btn-primary btn-lg form-submit">Записаться</button>
         <div class="form-message" role="alert" aria-live="polite"></div>
         <p class="form-legal">
@@ -1043,7 +1055,7 @@
     </svg>
   </button>
 </div>
-<script src="script.js"></script>
+<script src="script.js?v=lead-20261220"></script>
 </body>
 </html>
 

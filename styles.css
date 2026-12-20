@@ -330,6 +330,7 @@ p { font-size: 1.05rem; line-height: 1.7; }
 /* Поля спокойные, почти сливаются с карточкой — как в нижней форме.
    Подсказки внутри полей, отдельных подписей нет. */
 .hero-form .form-input {
+  color: var(--text);
   background: rgba(20, 30, 60, .035);
   border: 1px solid rgba(20, 30, 60, .07);
   padding: 15px 18px;
@@ -1207,8 +1208,8 @@ p { font-size: 1.05rem; line-height: 1.7; }
 
 /* ===== FORM ===== */
 .signup-form {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
 }
 
@@ -1237,6 +1238,10 @@ p { font-size: 1.05rem; line-height: 1.7; }
 .form-input.light::placeholder { color: var(--text-light); }
 .form-input.light:focus { border-color: var(--navy); background: #fff; }
 
+.signup-form .form-input { min-width: 0; }
+.signup-form .hall-choice { cursor: pointer; max-width: 100%; text-overflow: ellipsis; }
+.hall-choice option { background: #fff; color: var(--navy); }
+.signup-form .form-submit:disabled { opacity: .7; cursor: wait; }
 .form-submit { width: 100%; margin-top: 4px; }
 .form-legal {
   font-size: 0.78rem;

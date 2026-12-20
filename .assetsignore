@@ -22,3 +22,7 @@ images/
 .wrangler/
 .DS_Store
 research.md
+
+lib/
+test/
+scripts/

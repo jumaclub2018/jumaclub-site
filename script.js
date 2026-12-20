@@ -1,53 +1,51 @@
 'use strict';
 
-// ── Источник заявки: UTM-метки переживают закрытие вкладки ───────────────────
-// Метки приходят не только в query: у быстрых ссылок реклама ведёт в конкретный
-// блок страницы, и площадка дописывает параметры после якоря
-// (…/#pricing?utm_source=yandex) — там их не видно в location.search.
-// Держим метку 30 дней в localStorage: в секцию почти никто не записывается с
-// первого захода — родитель уходит подумать и возвращается через день-другой,
-// и без этого заявка с рекламы попадала в базу как «сайт».
-const jumaSource = (function () {
-  const KEY = 'juma_src';
-  const TTL = 30 * 24 * 60 * 60 * 1000;
-
-  // localStorage может бросить на самом обращении (приватный режим, куки
-  // выключены) — поэтому собираем хранилища по одному
-  const stores = () => {
-    const out = [];
-    try { out.push(localStorage); } catch (e) {}
-    try { out.push(sessionStorage); } catch (e) {}
-    return out;
-  };
-
-  const save = (src) => {
-    const rec = JSON.stringify({ src, ts: Date.now() });
-    stores().forEach(s => { try { s.setItem(KEY, rec); } catch (e) {} });
-  };
-
-  const read = () => {
-    for (const store of stores()) {
-      try {
-        const raw = store.getItem(KEY);
-        if (!raw) continue;
-        // до этой версии в ключе лежала голая строка без даты
-        const rec = raw[0] === '{' ? JSON.parse(raw) : { src: raw, ts: Date.now() };
-        if (Date.now() - rec.ts < TTL) return rec.src || '';
-      } catch (e) {}
+// Последний рекламный переход, включая ссылки вида /#schedule?utm_source=…
+const jumaVisit = (() => {
+  const keys = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term', 'yclid'];
+  const stores = [];
+  for (const key of ['localStorage', 'sessionStorage']) {
+    try { if (window[key]) stores.push(window[key]); } catch {}
+  }
+  const clean = value => String(value || '').replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 256);
+  const fields = read => Object.fromEntries(keys.map(k => [k, clean(read(k))]));
+  const params = new URLSearchParams(location.search);
+  const anchor = new URLSearchParams(location.hash.split('?')[1] || '');
+  let tags = fields(k => params.get(k) || anchor.get(k));
+  let src = '';
+  const now = Date.now();
+  if (Object.values(tags).some(Boolean)) {
+    src = [tags.utm_source || (tags.yclid ? 'yandex' : ''), tags.utm_campaign]
+      .filter(Boolean).join(' / ').slice(0, 60) || 'сайт';
+    const record = JSON.stringify({ src, tags, ts: now });
+    for (const store of stores) {
+      try { store.setItem('juma_src', record); } catch {}
     }
-    return '';
-  };
-
-  try {
-    const hash = location.hash;
-    const inHash = hash.includes('?') ? hash.slice(hash.indexOf('?') + 1) : '';
-    const p = new URLSearchParams(location.search + (inHash ? '&' + inHash : ''));
-    const s = p.get('utm_source'), c = p.get('utm_campaign');
-    if (s || c) save([s || '', c || ''].filter(Boolean).join(' / ').slice(0, 60));
-  } catch (e) {}
-
-  return read;
+  } else {
+    let newest = 0;
+    for (const store of stores) {
+      try {
+        const raw = store.getItem('juma_src');
+        if (!raw) continue;
+        const rec = raw.startsWith('{') ? JSON.parse(raw) : { src: raw, ts: now };
+        if (rec.ts <= newest || !(rec.ts <= now && now - rec.ts < 30 * 86400000)) continue;
+        newest = rec.ts;
+        src = clean(rec.src).slice(0, 60);
+        tags = fields(k => rec.tags?.[k]);
+      } catch {}
+    }
+  }
+  // Никаких имён и телефонов в браузерном хранилище.
+  return { ...tags, source: src || 'сайт' };
 })();
+
+function campaignHall(visit) {
+  const campaign = (visit.utm_campaign || visit.source).toLowerCase();
+  if (/(?:^|[^a-z0-9])(?:apr|aprelevka|vesna)(?:[^a-z0-9]|$)/.test(campaign)) return 'ЖК Весна';
+  if (/(?:^|[^a-z0-9])(?:sel|selyatino)(?:[^a-z0-9]|$)/.test(campaign)) return 'Селятино';
+  if (/(?:^|[^a-z0-9])(?:eco|bunino|kommunarka)(?:[^a-z0-9]|$)/.test(campaign)) return 'Эко Бунино';
+  return 'help';
+}
 
 // ── Ленивая загрузка Яндекс-карт ─────────────────────────────────────────────
 // Карты загружаются только когда блок контактов появляется в зоне видимости
@@ -144,55 +142,92 @@ function applyPhoneMask(input) {
 
 document.querySelectorAll('[name="phone"]').forEach(applyPhoneMask);
 
-// ── Form submission ───────────────────────────────────────────────────────────
+// Ключ повтора общий для обеих форм. После обрыва связи он переживает
+// перезагрузку вкладки. Поля родителя остаются только в памяти страницы.
+let sendingLead = false;
+let pendingLead = null;
+const pendingKey = 'juma_pending_lead';
+function clearPendingLead() {
+  pendingLead = null;
+  try { sessionStorage.removeItem(pendingKey); } catch {}
+}
+function leadRequestId(signature) {
+  if (pendingLead && pendingLead.signature !== signature) clearPendingLead();
+  if (pendingLead) return pendingLead.id;
+  let id;
+  try { id = sessionStorage.getItem(pendingKey); } catch {}
+  if (!/^[0-9a-f]{32}$/.test(id || '')) {
+    id = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+      byte => byte.toString(16).padStart(2, '0')).join('');
+  }
+  pendingLead = { signature, id };
+  try { sessionStorage.setItem(pendingKey, id); } catch {}
+  return id;
+}
+
+function trackSavedLead() {
+  // Сбой стороннего счётчика не меняет результат отправки формы.
+  try { if (typeof ym === 'function') ym(110072848, 'reachGoal', 'lead_submit_success'); } catch {}
+  try { if (typeof gtag === 'function') gtag('event', 'generate_lead'); } catch {}
+  try { window._tmr?.push({ type: 'reachGoal', id: 3785599, goal: 'lead' }); } catch {}
+}
+
 async function submitForm(form) {
-  const nameInput  = form.querySelector('[name="name"]');
+  if (sendingLead) return;
+  const nameInput = form.querySelector('[name="name"]');
   const phoneInput = form.querySelector('[name="phone"]');
-  const submitBtn  = form.querySelector('.form-submit');
-  const messageEl  = form.querySelector('.form-message');
-
-  const name  = nameInput.value.trim();
+  const choice = form.querySelector('[name="hall"]');
+  const submitBtn = form.querySelector('.form-submit');
+  const message = form.querySelector('.form-message');
+  const name = nameInput.value.trim();
   const phone = phoneInput.value.trim();
-  const digits = phone.replace(/\D/g, '');
-
-  if (!name)  { nameInput.focus();  return; }
-  if (digits.length < 11) { phoneInput.focus(); return; }
-
+  const hall = choice?.value || campaignHall(jumaVisit);
+  function show(kind, text) {
+    message.textContent = text;
+    message.className = 'form-message ' + kind + ' show';
+  }
+  if (!name) {
+    show('error', 'Введите ваше имя.');
+    nameInput.focus();
+    return;
+  }
+  if (!/^[78]\d{10}$/.test(phone.replace(/\D/g, ''))) {
+    show('error', 'Проверьте номер телефона. Введите все 11 цифр.');
+    phoneInput.focus();
+    return;
+  }
+  sendingLead = true;
   submitBtn.disabled = true;
   submitBtn.textContent = 'Отправляем...';
-  if (messageEl) messageEl.className = 'form-message';
-
-  // источник заявки из UTM-меток рекламы (сохранены при заходе), иначе «сайт»
-  const source = (jumaSource() || 'сайт');
-  // зал, если человек нажал «Записаться в этот зал» в расписании
-  const hall = (sessionStorage.getItem('juma_hall') || '');
-
+  message.className = 'form-message';
+  let timer;
   try {
+    const request_id = leadRequestId(JSON.stringify([name, phone, hall]));
+    const controller = new AbortController();
+    timer = setTimeout(() => controller.abort(), 15000);
     const res = await fetch('/api/leads', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, phone, source, hall }),
+      body: JSON.stringify({ name, phone, hall, request_id, ...jumaVisit }),
+      signal: controller.signal,
     });
-
-    if (res.ok) {
-      if (messageEl) {
-        messageEl.textContent = 'Заявка принята! Мы перезвоним вам в ближайшее время.';
-        messageEl.className = 'form-message success show';
-      }
-      form.reset();
-      if (typeof ym     !== 'undefined') ym(110072848, 'reachGoal', 'lead_submitted');
-      if (typeof gtag   !== 'undefined') gtag('event', 'generate_lead');
-      // пиксель VK Рекламы — явная цель, надёжнее автопоиска событий
-      if (window._tmr) window._tmr.push({ type: 'reachGoal', id: 3785599, goal: 'lead' });
-    } else {
-      throw new Error('server_error');
+    if (res.status === 409) {
+      clearPendingLead();
+      show('error', 'Данные изменились. Проверьте их и отправьте заявку ещё раз.');
+      return;
     }
+    const result = await res.json();
+    if (!res.ok || result?.ok !== true || result.saved !== true) throw new Error('not_confirmed');
+    clearPendingLead();
+    nameInput.value = '';
+    phoneInput.value = '';
+    show('success', 'Заявка принята! Мы перезвоним вам в ближайшее время.');
+    if (result.duplicate === false) trackSavedLead();
   } catch {
-    if (messageEl) {
-      messageEl.textContent = 'Что-то пошло не так. Позвоните нам: +7 901 783-11-73';
-      messageEl.className = 'form-message error show';
-    }
+    show('error', 'Не удалось подтвердить запись. Повторите отправку или позвоните нам по номеру +7 901 783-11-73.');
   } finally {
+    clearTimeout(timer);
+    sendingLead = false;
     submitBtn.disabled = false;
     submitBtn.textContent = 'Записаться';
   }
@@ -238,41 +273,39 @@ document.querySelectorAll('[data-msg]').forEach(link => {
   });
 })();
 
-// ── Расписание: вкладки залов ────────────────────────────────────────────────
-(function () {
-  const tabs   = document.querySelectorAll('.hall-tab');
+// Обе формы и расписание показывают один выбор. Не используем сохранённый
+// зал от другой кампании. Приоритет у нового явного выбора родителя.
+(() => {
+  const halls = { aprelevka: 'ЖК Весна', selyatino: 'Селятино', bunino: 'Эко Бунино' };
+  const selects = document.querySelectorAll('.hall-choice');
+  const tabs = document.querySelectorAll('.hall-tab');
   const panels = document.querySelectorAll('.hall-panel');
-  if (!tabs.length) return;
-
-  function show(hall) {
+  const ageLabels = document.querySelectorAll('.age-num, .group-age');
+  function selectHall(hall) {
+    selects.forEach(s => { s.value = hall; });
+    const display = hall === 'help' ? halls.aprelevka : hall;
+    const age = display === 'Эко Бунино' ? 10 : 7;
+    ageLabels.forEach((label, index) => {
+      const range = index % 2 === 0 ? '4–' + age : 'от ' + age;
+      label.textContent = range + ' лет';
+    });
     tabs.forEach(t => {
-      const on = t.dataset.hall === hall;
-      t.classList.toggle('is-active', on);
-      t.setAttribute('aria-selected', on ? 'true' : 'false');
+      const active = halls[t.dataset.hall] === display;
+      t.classList.toggle('is-active', active);
+      t.setAttribute('aria-selected', String(active));
     });
     panels.forEach(p => {
-      const on = p.dataset.hall === hall;
-      p.classList.toggle('is-active', on);
-      p.hidden = !on;
+      const active = halls[p.dataset.hall] === display;
+      p.classList.toggle('is-active', active);
+      p.hidden = !active;
     });
   }
-
-  tabs.forEach(t => t.addEventListener('click', () => show(t.dataset.hall)));
-
-  // Пришёл по рекламе своего района — открываем сразу его зал.
-  // Источник лежит в juma_src с первого захода: «vk / selyatino» и т.п.
-  const src = jumaSource().toLowerCase();
-  if (src.includes('selyatino')) show('selyatino');
-  else if (src.includes('kommunarka') || src.includes('bunino')) show('bunino');
+  selects.forEach(s => s.addEventListener('change', () => selectHall(s.value)));
+  tabs.forEach(t => t.addEventListener('click', () => selectHall(halls[t.dataset.hall])));
+  document.querySelectorAll('.hall-signup').forEach(btn =>
+    btn.addEventListener('click', () => selectHall(btn.dataset.hallName)));
+  selectHall(campaignHall(jumaVisit));
 })();
-
-// ── «Записаться в этот зал» — зал уезжает вместе с заявкой ───────────────────
-// Иначе в базе поле hall пустое и зал приходится выяснять по телефону
-document.querySelectorAll('.hall-signup').forEach(btn => {
-  btn.addEventListener('click', () => {
-    try { sessionStorage.setItem('juma_hall', btn.dataset.hallName || ''); } catch (e) {}
-  });
-});
 
 // ── Animations (GSAP + ScrollTrigger + Lenis) ─────────────────────────────────
 const prefersReduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -502,9 +535,9 @@ if (!prefersReduced && typeof gsap !== 'undefined') {
         : 'Извините, не получилось ответить. Позвоните нам: +7 901 783-11-73';
       addMsg(reply, 'bot');
       history.push({ role: 'assistant', content: reply });
-      // чат передал контакт руководителю — это тоже заявка, засчитываем в цели
-      if (data && data.escalated) {
-        if (typeof ym !== 'undefined') ym(110072848, 'reachGoal', 'lead_submitted');
+      // Сохранённый контакт из чата считаем отдельно от заявок через форму.
+      if (res.ok && data?.escalated === true) {
+        try { if (typeof ym === 'function') ym(110072848, 'reachGoal', 'chat_contact_saved'); } catch {}
         if (window._tmr) window._tmr.push({ type: 'reachGoal', id: 3785599, goal: 'lead' });
       }
     } catch {

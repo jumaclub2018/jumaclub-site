@@ -17,9 +17,9 @@ const pool = process.env.DATABASE_URL
   ? new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } })
   : null;
 async function saveLead(name, phone, source, hall) {
-  if (!pool) return;
+  if (!pool) return false;
   try {
-    await pool.query(
+    const saved = await pool.query(
       "INSERT INTO leads (name, phone, hall, status, created_date, source) VALUES ($1,$2,$3,'new',CURRENT_DATE,$4)",
       [
         String(name).slice(0, 120),
@@ -28,10 +28,12 @@ async function saveLead(name, phone, source, hall) {
         String(source || 'сайт').slice(0, 60),
       ]
     );
-  } catch (e) { console.error('saveLead:', e.message); }
+    return saved.rowCount === 1;
+  } catch (e) { console.error('saveLead:', e.code || 'unavailable'); return false; }
 }
 
 app.use(express.json());
+app.use(['/lib', '/test', '/scripts', '/server.js', '/node_modules'], (_req, res) => res.sendStatus(404));
 app.use(express.static(path.join(__dirname)));
 
 // ── Telegram ────────────────────────────────────────────────────────────────
@@ -42,39 +44,46 @@ async function tgSend(text) {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ chat_id: TG_CHAT, text }),
+      signal: AbortSignal.timeout(7000),
     }
   );
-  if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`Telegram API error ${res.status}: ${body}`);
-  }
+  if (!res.ok || (await res.json()).ok !== true) throw new Error('telegram_unconfirmed');
 }
 
-// ── Заявка с формы ────────────────────────────────────────────────────────────
-app.post('/api/leads', async (req, res) => {
-  const { name, phone, source, hall } = req.body ?? {};
-  if (!name || !phone) {
-    return res.status(400).json({ error: 'name and phone are required' });
-  }
-  if (!TG_TOKEN || !TG_CHAT) {
-    console.error('TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not set');
-    return res.status(500).json({ error: 'server_misconfigured' });
-  }
-  const src  = (source || 'сайт').toString().slice(0, 60);
-  const zal  = (hall || '').toString().slice(0, 60);
-  saveLead(name.trim(), phone.trim(), src, zal); // сохраняем в базу (best-effort)
+// У формы собственный небольшой пул с таймаутами. Недоступность Telegram
+// или ожидание сохранения заявки не занимают соединения киоска.
+const { createForm } = require('./lib/lead-form');
+const formPool = process.env.DATABASE_URL ? new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: { rejectUnauthorized: false },
+  max: 2, connectionTimeoutMillis: 3500, statement_timeout: 5000,
+  idle_in_transaction_session_timeout: 8000, application_name: 'juma-site-form',
+}) : null;
+formPool?.on('error', err => console.error('lead_pool_error', err.code || 'connection'));
+const leadForm = createForm({ pool: formPool, send: TG_TOKEN && TG_CHAT ? tgSend : null });
+app.post('/api/leads', leadForm.submit);
+
+// Для выкладки проверяем связь с базой, таблицы формы и расписание.
+// Не читаем список учеников и не создаём тестовых заявок.
+let healthy = false;
+app.get('/healthz', async (_req, res) => {
+  res.set('Cache-Control', 'no-store');
   try {
-    await tgSend(
-      `🥋 Новая заявка с сайта!\nИмя: ${name.trim()}\nТелефон: ${phone.trim()}` +
-      (zal ? `\nЗал: ${zal}` : '') +
-      `\nИсточник: ${src}`
-    );
-    return res.json({ ok: true });
-  } catch (err) {
-    console.error('Telegram error:', err.message);
-    return res.status(500).json({ error: 'telegram_error' });
+    if (!healthy) {
+      if (!pool || !TG_TOKEN || !TG_CHAT) throw new Error('incomplete_config');
+      await leadForm.initialize();
+      await pool.query('SELECT hall, day, time, age_group FROM schedule LIMIT 0');
+      healthy = true;
+    }
+    res.json({ ok: true, form: 2 });
+  } catch (error) {
+    console.error('lead_readiness_failed', error.code || 'configuration');
+    res.status(503).json({ ok: false });
   }
 });
+if (formPool && TG_TOKEN && TG_CHAT) {
+  setInterval(leadForm.drain, 30000).unref();
+}
 
 // ── Онлайн-помощник (ИИ-чат) ──────────────────────────────────────────────────
 const CLUB_INFO = `
@@ -85,7 +94,7 @@ Juma Club — секция дзюдо и самбо для детей от 4 л�
 • Селятино — ул. Промышленная 80
 • Эко-бунино — Коммунарка, квартал №195
 
-Возрастные группы: младшие — 4–7 лет, старшие — от 7 лет.
+Возрастные группы в ЖК «Весна» и Селятино: младшие — 4–7 лет, старшие — от 7 лет. В Эко-Бунино младшие — 4–10 лет, старшие — от 10 лет.
 Занятия проходят 2–3 раза в неделю, ходить можно в удобные дни.
 
 Расписание на сезон 2026/2027.
@@ -174,18 +183,22 @@ app.post('/api/chat', async (req, res) => {
       convo.push({ role: 'assistant', content: r.content });
       let result = 'ok';
       if (toolUse && toolUse.name === 'escalate_to_director') {
-        escalated = true;
         const inp = toolUse.input || {};
         const name = inp.name || 'не указано';
         const contact = inp.contact || 'не указан';
         const question = inp.question || '';
-        saveLead(name, contact, 'сайт-чат');
+        const saved = typeof inp.contact === 'string' && !!inp.contact.trim() && await saveLead(name, contact, 'сайт-чат');
+        escalated ||= saved;
+        let notified = false;
         try {
           await tgSend(`💬 Вопрос с сайта (онлайн-чат)\nИмя: ${name}\nКонтакт: ${contact}\nВопрос: ${question}`);
+          notified = true;
         } catch (e) {
           console.error('escalate telegram error:', e.message);
         }
-        result = 'Вопрос передан руководителю. Сообщи родителю, что руководитель свяжется с ним в ближайшее время, и поблагодари.';
+        result = notified ? 'Вопрос передан руководителю. Поблагодари родителя.'
+          : saved ? 'Контакт сохранён в клубе. Поблагодари родителя.'
+          : 'Передачу не удалось подтвердить. Предложи позвонить в клуб.';
       }
       convo.push({ role: 'user', content: [{ type: 'tool_result', tool_use_id: toolUse.id, content: result }] });
       r = await anthropic.messages.create({
